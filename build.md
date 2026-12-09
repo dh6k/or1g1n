@@ -1,6 +1,5 @@
-Brave: 1.101.63  
-Brave-Beta: 1.102.64  
-Brave-Nightly: 1.103.18  
+Brave-Beta: 1.102.65  
+Brave-Nightly: 1.103.22  
 
 Or1g1n Brave build  
 Package: `vip.dh6k.brave.or1g1n`  
