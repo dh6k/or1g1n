@@ -69,11 +69,15 @@ jobs:
           NEXT_VER_CODE: ${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}
 
       - name: Verify build outputs
+        id: verify_outputs
         run: |
+          export PATH="$JAVA_HOME/bin:$PATH"
+          hash -r
           ./scripts/verify-build-outputs.sh config.toml build.md build
 
       - name: Get output
         id: get_output
+        if: ${{ success() && steps.verify_outputs.outcome == 'success' }}
         run: |
           DELIM="$(openssl rand -hex 8)"
           echo "BUILD_LOG<<${DELIM}" >> "$GITHUB_OUTPUT"
@@ -82,6 +86,7 @@ jobs:
           cp -f build.md build.tmp
       
       - name: Upload release
+        if: ${{ success() && steps.verify_outputs.outcome == 'success' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}
@@ -97,6 +102,7 @@ jobs:
 
       - name: Update modules changelog and update json
         id: update_config
+        if: ${{ success() && steps.verify_outputs.outcome == 'success' }}
         run: |
           git checkout -f update || git switch --discard-changes --orphan update
           cp -f build.tmp build.md
