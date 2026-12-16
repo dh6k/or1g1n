@@ -33,42 +33,13 @@ jobs:
           fetch-depth: 0
           submodules: true
 
-      - name: Update config
+      - name: Prepare config
         if: ${{ inputs.from_ci }}
         env:
           BRAVE_VERSION: ${{ inputs.brave_version }}
           BRAVE_BETA_VERSION: ${{ inputs.brave_beta_version }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if git checkout origin/update build.md; then
-            UPDATE_CFG=$(./build.sh config.toml --config-update)
-
-            if [ -n "$BRAVE_VERSION" ] || [ -n "$BRAVE_BETA_VERSION" ]; then
-              ARCH=$(uname -m)
-              TOML="./bin/toml/tq-${ARCH}"
-              FULL_CFG=$($TOML --output json --file config.toml .)
-
-              if [ -n "$UPDATE_CFG" ]; then
-                CI_CFG=$UPDATE_CFG
-              else
-                CI_CFG=$(jq 'to_entries | map(select(.value | type != "object")) | from_entries' <<<"$FULL_CFG")
-              fi
-
-              if [ -n "$BRAVE_VERSION" ]; then
-                CI_CFG=$(jq --argjson full "$FULL_CFG" --arg version "$BRAVE_VERSION" \
-                  '.Brave = ($full.Brave | .version = $version)' <<<"$CI_CFG")
-              fi
-              if [ -n "$BRAVE_BETA_VERSION" ]; then
-                CI_CFG=$(jq --argjson full "$FULL_CFG" --arg version "$BRAVE_BETA_VERSION" \
-                  '."Brave-Beta" = ($full."Brave-Beta" | .version = $version)' <<<"$CI_CFG")
-              fi
-              UPDATE_CFG=$CI_CFG
-            fi
-
-            if [ -n "$UPDATE_CFG" ]; then
-              echo "$UPDATE_CFG" > config.json
-            fi
-          fi
+          ./scripts/prepare-ci-config.sh config.toml config.json
 
       - name: Get next version code and release title
         id: next_ver_code
@@ -112,6 +83,10 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: $GITHUB_REPOSITORY
           NEXT_VER_CODE: ${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}
+
+      - name: Verify build outputs
+        run: |
+          ./scripts/verify-build-outputs.sh config.toml build.md build
 
       - name: Get output
         id: get_output
