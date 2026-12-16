@@ -595,8 +595,26 @@ get_direct_vers() {
 	if [ -n "${__DIRECT_VERSION__-}" ]; then echo "$__DIRECT_VERSION__"; else cut -d- -f2 <<<"$__DIRECT_APKNAME__"; fi
 }
 get_direct_pkg_name() { cut -d- -f1 <<<"$__DIRECT_APKNAME__"; }
+gh_release_find_asset() {
+	local repo=$1 release_id=$2 asset=$3 page=1 page_count assets_json asset_url
+	while :; do
+		assets_json=$(gh_req "https://api.github.com/repos/${repo}/releases/${release_id}/assets?per_page=100&page=${page}" -) || return 2
+		page_count=$(jq -e 'length' <<<"$assets_json") || return 2
+		asset_url=$(jq -r --arg asset "$asset" '
+			first(.[] | select(.name == $asset and (.state // "uploaded") == "uploaded") | .browser_download_url // empty) // empty
+		' <<<"$assets_json")
+		if [ -n "$asset_url" ]; then
+			printf '%s\n' "$asset_url"
+			return 0
+		fi
+		if [ "$page_count" -lt 100 ]; then
+			return 1
+		fi
+		page=$((page + 1))
+	done
+}
 get_direct_resp() {
-	local url=$1 release_json tag asset_api_url channel release_prefix
+	local url=$1 pinned_version=${2-} release_json tag asset_api_url channel release_prefix
 	__DIRECT_APKNAME__=$(awk -F/ '{print $NF}' <<<"${url%%[?#]*}")
 	__DIRECT_VERSION__=""
 	__DIRECT_GITHUB_REPO__=""
@@ -606,6 +624,34 @@ get_direct_resp() {
 	if [[ $url =~ ^https://github\.com/([^/]+/[^/]+)/releases/latest/download/([^/?#]+) ]]; then
 		__DIRECT_GITHUB_REPO__=${BASH_REMATCH[1]}
 		__DIRECT_GITHUB_ASSET__=${BASH_REMATCH[2]}
+		if [ -n "$pinned_version" ]; then
+			local candidate_tags=() candidate_tag release_id
+			if [[ $pinned_version == v* ]]; then
+				candidate_tags=("$pinned_version" "${pinned_version#v}")
+			else
+				candidate_tags=("v${pinned_version}" "$pinned_version")
+			fi
+			release_json=""
+			for candidate_tag in "${candidate_tags[@]}"; do
+				if release_json=$(gh_req "https://api.github.com/repos/${__DIRECT_GITHUB_REPO__}/releases/tags/${candidate_tag}" -); then
+					break
+				fi
+				release_json=""
+			done
+			if [ -z "$release_json" ]; then
+				epr "Could not find release tag for version '${pinned_version}' in '${__DIRECT_GITHUB_REPO__}'"
+				return 1
+			fi
+			release_id=$(jq -e -r '.id // empty' <<<"$release_json") || return 1
+			tag=$(jq -e -r '.tag_name // empty' <<<"$release_json") || return 1
+			if ! asset_api_url=$(gh_release_find_asset "$__DIRECT_GITHUB_REPO__" "$release_id" "$__DIRECT_GITHUB_ASSET__"); then
+				epr "Could not find uploaded direct download asset '${__DIRECT_GITHUB_ASSET__}' in release '${tag}' of '${__DIRECT_GITHUB_REPO__}'"
+				return 1
+			fi
+			__DIRECT_VERSION__=${tag#v}
+			if [[ $tag == v* ]]; then __DIRECT_GITHUB_TAG_PREFIX__=v; fi
+			return 0
+		fi
 		if [[ $url =~ [?\&]channel=([^&#]+) ]]; then
 			channel=${BASH_REMATCH[1]}
 			case "$channel" in
@@ -617,32 +663,57 @@ get_direct_resp() {
 					return 1
 					;;
 			esac
-			release_json=$(gh_req "https://api.github.com/repos/${__DIRECT_GITHUB_REPO__}/releases?per_page=100" -) || return 1
-			release_json=$(jq -e -c --arg prefix "$release_prefix" --arg asset "$__DIRECT_GITHUB_ASSET__" '
-				map(select(
-					((.name // "") | startswith($prefix + " v")) and
-					(any(.assets[]?; .name == $asset))
-				))
-				| sort_by(.published_at // .created_at)
-				| reverse
-				| .[0] // empty
-			' <<<"$release_json") || {
-				epr "Could not find latest '${release_prefix}' release with asset '${__DIRECT_GITHUB_ASSET__}'"
-				return 1
-			}
-			tag=$(jq -e -r '.tag_name // empty' <<<"$release_json") || return 1
-			__DIRECT_VERSION__=${tag#v}
+			local page=1 page_count page_json found_channel_release=false release_id version rc
+			local releases=()
+			while :; do
+				page_json=$(gh_req "https://api.github.com/repos/${__DIRECT_GITHUB_REPO__}/releases?per_page=100&page=${page}" -) || return 1
+				page_count=$(jq -e 'length' <<<"$page_json") || return 1
+				mapfile -t releases < <(jq -c --arg prefix "$release_prefix" '
+					.[] | select((.name // "") | startswith($prefix + " v"))
+				' <<<"$page_json")
+				for release_json in "${releases[@]+"${releases[@]}"}"; do
+					found_channel_release=true
+					release_id=$(jq -e -r '.id // empty' <<<"$release_json") || continue
+					tag=$(jq -e -r '.tag_name // empty' <<<"$release_json") || tag=""
+					version=${tag#v}
+					if ! [[ $version =~ ^[0-9]+([.][0-9]+)+$ ]]; then
+						wpr "Skipping Brave ${release_prefix} release with unexpected tag: ${tag:-<empty>}"
+						continue
+					fi
+					if asset_api_url=$(gh_release_find_asset "$__DIRECT_GITHUB_REPO__" "$release_id" "$__DIRECT_GITHUB_ASSET__"); then
+						__DIRECT_VERSION__=$version
+						if [[ $tag == v* ]]; then __DIRECT_GITHUB_TAG_PREFIX__=v; fi
+						return 0
+					else
+						rc=$?
+						if [ "$rc" -ne 1 ]; then
+							return 1
+						fi
+					fi
+					wpr "Brave ${release_prefix} ${tag} is not ready: asset '${__DIRECT_GITHUB_ASSET__}' is missing; falling back to the previous ${release_prefix} release"
+				done
+				if [ "$page_count" -lt 100 ]; then
+					break
+				fi
+				page=$((page + 1))
+			done
+			if [ "$found_channel_release" = false ]; then
+				epr "Could not find any '${release_prefix}' release in '${__DIRECT_GITHUB_REPO__}'"
+			else
+				epr "Could not find any '${release_prefix}' release with uploaded asset '${__DIRECT_GITHUB_ASSET__}' in '${__DIRECT_GITHUB_REPO__}'"
+			fi
+			return 1
 		else
 			release_json=$(gh_req "https://api.github.com/repos/${__DIRECT_GITHUB_REPO__}/releases/latest" -) || return 1
 			tag=$(jq -e -r '.tag_name // empty' <<<"$release_json") || return 1
 			__DIRECT_VERSION__=${tag#v}
+			asset_api_url=$(jq -e -r --arg asset "$__DIRECT_GITHUB_ASSET__" '.assets[] | select(.name == $asset) | .browser_download_url' <<<"$release_json") || {
+				epr "Could not find direct download asset '${__DIRECT_GITHUB_ASSET__}' in selected release of '${__DIRECT_GITHUB_REPO__}'"
+				return 1
+			}
+			[ -n "$tag" ] && [ -n "$asset_api_url" ] || return 1
+			if [[ $tag == v* ]]; then __DIRECT_GITHUB_TAG_PREFIX__=v; fi
 		fi
-		asset_api_url=$(jq -e -r --arg asset "$__DIRECT_GITHUB_ASSET__" '.assets[] | select(.name == $asset) | .browser_download_url' <<<"$release_json") || {
-			epr "Could not find direct download asset '${__DIRECT_GITHUB_ASSET__}' in selected release of '${__DIRECT_GITHUB_REPO__}'"
-			return 1
-		}
-		[ -n "$tag" ] && [ -n "$asset_api_url" ] || return 1
-		if [[ $tag == v* ]]; then __DIRECT_GITHUB_TAG_PREFIX__=v; fi
 	elif [[ $url =~ ^https://github\.com/([^/]+/[^/]+)/releases/download/([^/]+)/([^/?#]+) ]]; then
 		__DIRECT_GITHUB_REPO__=${BASH_REMATCH[1]}
 		tag=${BASH_REMATCH[2]}
@@ -779,7 +850,12 @@ build_rv() {
 			if [ -z "${args[${dl_p}_dlurl]}" ]; then continue; fi
 			pr "Downloading '${table}' from '${dl_p}'"
 			if ! isoneof $dl_p "${tried_dl[@]}"; then
-				if ! get_${dl_p}_resp "${args[${dl_p}_dlurl]}"; then
+				if [ "$get_latest_ver" = false ]; then
+					if ! get_${dl_p}_resp "${args[${dl_p}_dlurl]}" "$version"; then
+						epr "ERROR: Could not get '${table}' from '${dl_p}'"
+						continue
+					fi
+				elif ! get_${dl_p}_resp "${args[${dl_p}_dlurl]}"; then
 					epr "ERROR: Could not get '${table}' from '${dl_p}'"
 					continue
 				fi
