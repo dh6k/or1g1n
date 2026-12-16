@@ -6,14 +6,6 @@ on:
         type: boolean
         required: false
         default: true
-      brave_version:
-        type: string
-        required: false
-        default: ""
-      brave_beta_version:
-        type: string
-        required: false
-        default: ""
 
   workflow_dispatch:
 
@@ -32,14 +24,6 @@ jobs:
         with:
           fetch-depth: 0
           submodules: true
-
-      - name: Prepare config
-        if: ${{ inputs.from_ci }}
-        env:
-          BRAVE_VERSION: ${{ inputs.brave_version }}
-          BRAVE_BETA_VERSION: ${{ inputs.brave_beta_version }}
-        run: |
-          ./scripts/prepare-ci-config.sh config.toml config.json
 
       - name: Get next version code and release title
         id: next_ver_code
@@ -78,7 +62,7 @@ jobs:
           export PATH="$JAVA_HOME/bin:$PATH"
           hash -r
           java --version
-          if [ -f "config.json" ]; then ./build.sh config.json; else ./build.sh config.toml; fi
+          ./build.sh config.toml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: $GITHUB_REPOSITORY
