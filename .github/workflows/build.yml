@@ -25,18 +25,6 @@ jobs:
           fetch-depth: 0
           submodules: true
 
-      - name: Update config
-        if: ${{ inputs.from_ci }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if git checkout origin/update build.md; then
-            UPDATE_CFG=$(./build.sh config.toml --config-update)
-            if [ -n "$UPDATE_CFG" ]; then
-              echo "$UPDATE_CFG" > config.json
-            fi
-          fi
-
       - name: Get next version code and release title
         id: next_ver_code
         env:
@@ -74,11 +62,15 @@ jobs:
           export PATH="$JAVA_HOME/bin:$PATH"
           hash -r
           java --version
-          if [ -f "config.json" ]; then ./build.sh config.json; else ./build.sh config.toml; fi
+          ./build.sh config.toml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: $GITHUB_REPOSITORY
           NEXT_VER_CODE: ${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}
+
+      - name: Verify build outputs
+        run: |
+          ./scripts/verify-build-outputs.sh config.toml build.md build
 
       - name: Get output
         id: get_output
