@@ -25,13 +25,28 @@ jobs:
           fetch-depth: 0
           submodules: true
 
+      - name: Update config
+        if: ${{ inputs.from_ci }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if git checkout origin/update build.md; then
+            cp -f build.md prev_build.md
+            UPDATE_CFG=$(./build.sh config.toml --config-update)
+            if [ -n "$UPDATE_CFG" ]; then
+              echo "$UPDATE_CFG" > config.json
+            fi
+          fi
+
       - name: Get next version code and release title
         id: next_ver_code
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG=$(gh release list -L 1 | awk -F '\t' '{print $3}')
+          PREV_TAG=$(gh release list -L 1 | awk -F '\t' '{print $3}')
+          TAG=$PREV_TAG
           if [ -z "$TAG" ]; then TAG=0; fi
+          echo "PREV_TAG=${PREV_TAG}" >> "$GITHUB_OUTPUT"
           echo "NEXT_VER_CODE=$((TAG + 1))" >> "$GITHUB_OUTPUT"
 
           RELEASE_DATE=$(TZ=Asia/Bangkok date +%Y.%m.%d)
@@ -57,16 +72,34 @@ jobs:
           fi
           echo "RELEASE_TITLE=${RELEASE_DATE}_${NEXT_DAILY_INDEX}" >> "$GITHUB_OUTPUT"
 
+      - name: Carry forward unchanged assets
+        if: ${{ inputs.from_ci }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PREV_TAG: ${{ steps.next_ver_code.outputs.PREV_TAG }}
+        run: |
+          if [ -f "config.json" ] && [ -f "prev_build.md" ]; then
+            bash ./.github/scripts/carry-forward.sh prepare config.toml config.json prev_build.md "$PREV_TAG" temp/carry-forward
+          fi
+
       - name: Build modules/APKs
         run: |
           export PATH="$JAVA_HOME/bin:$PATH"
           hash -r
           java --version
-          ./build.sh config.toml
+          if [ -f "config.json" ]; then ./build.sh config.json; else ./build.sh config.toml; fi
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: $GITHUB_REPOSITORY
           NEXT_VER_CODE: ${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}
+
+      - name: Merge manifest and verify release assets
+        run: |
+          if [ -f "config.json" ] && [ -f "prev_build.md" ]; then
+            bash ./.github/scripts/carry-forward.sh finalize config.toml build.md build prev_build.md temp/carry-forward
+          else
+            bash ./.github/scripts/carry-forward.sh finalize config.toml build.md build
+          fi
 
       - name: Verify build outputs
         id: verify_outputs
