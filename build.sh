@@ -60,6 +60,7 @@ gh_dl "${MODULE_TEMPLATE_DIR}/bin/x86/cmpr" "https://github.com/j-hc/cmpr/releas
 gh_dl "${MODULE_TEMPLATE_DIR}/bin/x64/cmpr" "https://github.com/j-hc/cmpr/releases/latest/download/cmpr-x86_64"
 
 idx=0
+build_failed=0
 for table_name in $(toml_get_table_names); do
 	if [ -z "$table_name" ]; then continue; fi
 	t=$(toml_get_table "$table_name")
@@ -67,7 +68,7 @@ for table_name in $(toml_get_table_names); do
 	vtf "$enabled" "enabled"
 	if [ "$enabled" = false ]; then continue; fi
 	if ((idx >= PARALLEL_JOBS)); then
-		wait -n
+		wait -n || build_failed=1
 		idx=$((idx - 1))
 	fi
 
@@ -104,6 +105,7 @@ for table_name in $(toml_get_table_names); do
 	app_args[additional_included_patches]=$(toml_get "$t" additional-included-patches) || app_args[additional_included_patches]=""
 	if [ -n "${app_args[additional_included_patches]}" ] && [[ ${app_args[additional_included_patches]} != *'"'* ]]; then abort "patch names inside additional-included-patches must be quoted"; fi
 	app_args[exclusive_patches]=$(toml_get "$t" exclusive-patches) && vtf "${app_args[exclusive_patches]}" "exclusive-patches" || app_args[exclusive_patches]=false
+	app_args[force_patch]=$(toml_get "$t" force-patch) && vtf "${app_args[force_patch]}" "force-patch" || app_args[force_patch]=false
 	app_args[version]=$(toml_get "$t" version) || app_args[version]="auto"
 	app_args[app_name]=$(toml_get "$t" app-name) || app_args[app_name]=$table_name
 	app_args[patcher_args]=$(toml_get "$t" patcher-args) || app_args[patcher_args]=""
@@ -153,7 +155,7 @@ for table_name in $(toml_get_table_names); do
 		app_args[arch]="arm-v7a"
 		app_args[module_prop_name]="${module_prop_name_b}-arm"
 		if ((idx >= PARALLEL_JOBS)); then
-			wait -n
+			wait -n || build_failed=1
 			idx=$((idx - 1))
 		fi
 		idx=$((idx + 1))
@@ -168,8 +170,11 @@ for table_name in $(toml_get_table_names); do
 		build_rv "$(declare -p app_args)" &
 	fi
 done
-wait
+for ((; idx > 0; idx--)); do
+	wait -n || build_failed=1
+done
 _clean_tmp
+if [ "$build_failed" -ne 0 ]; then abort "One or more channel builds failed."; fi
 if [ -z "$(ls -A1 "${BUILD_DIR}")" ]; then abort "All builds failed."; fi
 
 log "\nOr1g1n Brave build"
