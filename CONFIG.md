@@ -58,6 +58,7 @@ additional-included-patches = "'Extra Patch'"              # non-default patches
 additional-patcher-args = "-Ooption=value"                 # options scoped to additional-included-patches
 include-stock = "merged"                                   # 'merged', 'split' or 'disable'. default: merged
 exclusive-patches = false                                  # exclude all patches by default. default: false
+force-patch = false                                        # pass -f to CLI to bypass patch version compatibility checks. default: false
 
 apkmirror-dlurl = "https://www.apkmirror.com/apk/inc/app"
 uptodown-dlurl = "https://spotify.en.uptodown.com/android"

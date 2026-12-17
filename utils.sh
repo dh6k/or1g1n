@@ -207,7 +207,7 @@ config_update() {
 			elif [ "$PATCHES_VER" = "latest" ]; then
 				last_patches=$(gh_req "$rv_rel/latest" -) || continue
 			else
-				last_patches=$(gh_req "$rv_rel/tags/${ver}" -) || continue
+				last_patches=$(gh_req "$rv_rel/tags/${PATCHES_VER}" -) || continue
 			fi
 			if ! last_patches=$(jq -e -r '.assets[] | select(.name | (endswith("asc") or endswith("json")) | not) | .name' <<<"$last_patches"); then
 				abort "config_update error: '$last_patches'"
@@ -724,10 +724,48 @@ get_direct_resp() {
 }
 # --------------------------------------------------
 
+verify_patched_apk() {
+	local patched_apk=$1 patch_bundle_args=$2 result_json=$3 patch_log=$4
+	local sig_op required_patch="Brave Origin"
+
+	if [ ! -s "$patched_apk" ]; then
+		epr "Post-patch verification failed: patched APK missing or empty ($patched_apk)"
+		return 1
+	fi
+
+	if ! sig_op=$(java -jar "$APKSIGNER" verify "$patched_apk" 2>&1); then
+		epr "Post-patch verification failed: apksigner verify failed for '$patched_apk': $sig_op"
+		return 1
+	fi
+
+	if [[ $patch_bundle_args == *"$required_patch"* ]]; then
+		if [ -s "$result_json" ]; then
+			local success failed_count applied_match
+			success=$(jq -r '.success // false' "$result_json" 2>/dev/null || echo "false")
+			failed_count=$(jq -r '(.failedPatches // []) | length' "$result_json" 2>/dev/null || echo "1")
+			applied_match=$(jq -r --arg patch "$required_patch" '(.appliedPatches // []) | index($patch) != null' "$result_json" 2>/dev/null || echo "false")
+			if [ "$success" != "true" ] || [ "$failed_count" -ne 0 ] || [ "$applied_match" != "true" ]; then
+				epr "Post-patch verification failed: '${required_patch}' did not apply cleanly (success=${success}, failedPatches=${failed_count}, applied=${applied_match})"
+				return 1
+			fi
+		else
+			if ! grep -Fq "${required_patch} succeeded" "$patch_log" 2>/dev/null; then
+				epr "Post-patch verification failed: '${required_patch}' missing from successful patch summary"
+				return 1
+			fi
+		fi
+	fi
+
+	pr "Post-patch verification passed for '$patched_apk'"
+	return 0
+}
+
 patch_apk() {
 	local stock_input=$1 patched_apk=$2 patch_bundle_args=$3 cli_jar=$4
-	local tmp_files
+	local tmp_files result_json patch_log cli_rc
 	tmp_files="$(pwd)/$(mktemp -d -p "$TEMP_DIR")"
+	result_json="${tmp_files}/patch-result.json"
+	patch_log="${tmp_files}/patch.log"
 
 	local cmd="java -jar '$cli_jar' patch '$stock_input' -o '$patched_apk' $patch_bundle_args --keystore=ks.keystore \
 --keystore-entry-password=Morphe --keystore-password= --signer=Morphe --keystore-entry-alias=Morphe -t '$tmp_files'"
@@ -735,12 +773,20 @@ patch_apk() {
 	# TODO: remove this later
 	local cli_name
 	cli_name=$(basename "$cli_jar")
-	if [ "${cli_name::8}" = revanced ]; then cmd+=" -b"; fi
+	if [ "${cli_name::8}" = revanced ]; then
+		cmd+=" -b"
+	else
+		cmd+=" -r '$result_json'"
+	fi
 
 	if [ "$OS" = Android ]; then cmd+=" --custom-aapt2-binary='${AAPT2}'"; fi
 	pr "$cmd"
-	if eval "$cmd"; then [ -f "$patched_apk" ]; else
-		rm "$patched_apk" 2>/dev/null || :
+	set +e
+	eval "$cmd" 2>&1 | tee "$patch_log"
+	cli_rc=${PIPESTATUS[0]}
+	set -e
+	if [ "$cli_rc" -ne 0 ] || ! verify_patched_apk "$patched_apk" "$patch_bundle_args" "$result_json" "$patch_log"; then
+		rm -f "$patched_apk" 2>/dev/null || :
 		return 1
 	fi
 }
@@ -811,9 +857,10 @@ build_rv() {
 		elif [ -z "$version" ]; then get_latest_ver=true; fi
 	elif isoneof "$version_mode" latest beta; then
 		get_latest_ver=true
-		p_patcher_args+=("-f")
 	else
 		version=$version_mode
+	fi
+	if [ "${args[force_patch]-false}" = true ]; then
 		p_patcher_args+=("-f")
 	fi
 	if [ $get_latest_ver = true ]; then
@@ -943,8 +990,9 @@ build_rv() {
 				patch_bundle_args+=" -p '${args[additional_ptjar]}' ${additional_patcher_args[*]}"
 			fi
 			if ! patch_apk "$stock_apk_to_patch" "$patched_apk" "$patch_bundle_args" "${args[cli]}"; then
+				rm -f "$stock_apk_to_patch"
 				epr "Building '${table}' failed!"
-				return 0
+				return 1
 			fi
 		fi
 		rm "$stock_apk_to_patch"

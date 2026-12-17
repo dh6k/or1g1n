@@ -84,6 +84,9 @@ verify_variant() {
 		if [ ! -s "$expected_apk" ]; then
 			err "Missing or empty APK for enabled channel '${variant_table}': ${expected_apk}"
 			ok=1
+		elif ! sig_op=$(java --enable-native-access=ALL-UNNAMED -jar ./bin/apksigner.jar verify "$expected_apk" 2>&1); then
+			err "APK signature verification failed for '${variant_table}' (${expected_apk}): ${sig_op}"
+			ok=1
 		fi
 	fi
 
